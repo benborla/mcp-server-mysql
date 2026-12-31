@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- In stdio mode the server now exits when the client closes stdin, closing its
+  connection pool. It used to keep running and hold its MySQL connections.
+  ([#155](https://github.com/benborla/mcp-server-mysql/issues/155))
+
 ### Added
 
 - `ENABLE_PII_REDACTION` environment variable. When set to `"true"`, read-only

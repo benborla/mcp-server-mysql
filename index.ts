@@ -139,6 +139,23 @@ export const configSchema = z.object({
   debug: z.boolean().default(false).describe("Enable debug logging"),
 });
 
+let isShuttingDown = false;
+
+const shutdown = async (signal: string): Promise<void> => {
+  isShuttingDown = true;
+  log("error", `Received ${signal}. Shutting down...`);
+  try {
+    // Only attempt to close the pool if it was created
+    if (poolPromise) {
+      const pool = await poolPromise;
+      await pool.end();
+    }
+  } catch (err) {
+    log("error", "Error closing pool:", err);
+    throw err;
+  }
+};
+
 // Export the default function that creates and returns the MCP server
 export default function createMcpServer({
   sessionId,
@@ -378,26 +395,14 @@ export default function createMcpServer({
       log("info", "Database connection test successful");
       connection.release();
     } catch (error) {
+      // Shutting down can close the pool while this test is still running
+      if (isShuttingDown) return;
       log("error", "Fatal error during server startup:", error);
       safeExit(1);
     }
   })();
 
   // Setup shutdown handlers
-  const shutdown = async (signal: string): Promise<void> => {
-    log("error", `Received ${signal}. Shutting down...`);
-    try {
-      // Only attempt to close the pool if it was created
-      if (poolPromise) {
-        const pool = await poolPromise;
-        await pool.end();
-      }
-    } catch (err) {
-      log("error", "Error closing pool:", err);
-      throw err;
-    }
-  };
-
   process.on("SIGINT", async () => {
     try {
       await shutdown("SIGINT");
@@ -564,6 +569,23 @@ if (isMainModule()) {
 
         await mcpServer.connect(transport);
         log("info", "Server started and listening on stdio");
+
+        // The client ends a stdio session by closing stdin, which sends no
+        // signal. Exit here, or the pool's connections keep the process alive.
+        let stdinClosed = false;
+        const onStdinClosed = async () => {
+          if (stdinClosed) return;
+          stdinClosed = true;
+          try {
+            await shutdown("stdin close");
+            process.exit(0);
+          } catch (err) {
+            log("error", "Error during stdin close shutdown:", err);
+            safeExit(1);
+          }
+        };
+        process.stdin.on("end", onStdinClosed);
+        process.stdin.on("close", onStdinClosed);
       }
     } catch (error) {
       log("error", "Server error:", error);
